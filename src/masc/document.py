@@ -1,6 +1,6 @@
 """Document transmission with the same sentence boundaries at both ends."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ from .sentences import (
     sentence_spans,
     split_sentences,
 )
+from .verification import Verification, id_bits, verify_readings
 
 
 @dataclass(frozen=True)
@@ -156,3 +157,17 @@ class MASC:
                 raise ValueError("Polar payload length must be 1–127 bits")
         wire = "".join(str(self.read(sentence).bit) for sentence in sentences)
         return wire if payload_size is None else polar.decode(wire, payload_size)
+
+    def verify(
+        self,
+        text: str,
+        key_id: str,
+        *,
+        sentence_ids: Sequence[str] | None = None,
+        threshold: float | None = None,
+    ) -> Verification:
+        """Test a claimed ID using only the received text and the local embedding model."""
+        sentences = split_sentences(text)
+        check_document(text, sentences)
+        bits = id_bits(key_id, len(sentences), sentence_ids)
+        return verify_readings((self.read(s) for s in sentences), bits, threshold)

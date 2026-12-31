@@ -2,7 +2,7 @@
 
 MASC embeds a binary message in English prose by choosing a paraphrase for each sentence. The **Least Informative Bit** decoder reads the resulting document using a shared projection and a local embedding model. The receiver needs neither the original document nor a chat endpoint.
 
-- [Quick start](#quick-start) · [Python API](#python-api) · [Method](#method) · [Reproducibility](#reproducibility)
+- [Quick start](#quick-start) · [Python API](#python-api) · [Verify a claimed ID](#verify-a-claimed-id) · [Method](#method) · [Reproducibility](#reproducibility)
 - Input and output are UTF-8 plain text. The encoder preserves whitespace between sentences, including paragraph breaks.
 - Raw mode carries one bit per sentence. Optional Polar coding carries a shorter payload across 128 sentences.
 
@@ -82,6 +82,57 @@ For an explicitly configured provider, use `with ChatAPI(base_url=url, model=nam
 ### Optional Polar coding
 
 For a document with exactly 128 sentences, use `encode(..., bits="10011110", use_polar=True)` and `decode(..., payload_size=8)`. The CLI equivalents are `--bits 10011110 --polar` and `--payload-size 8`. Payload length **K** ranges from 1 to 127 and is independent of projection index **k**. For 128 uncoded bits, use raw mode. The receiver rejects an unexpected block length or a tie for the minimum path metric.
+
+## Verify a claimed ID
+
+Use the same projection key, bit position and ordered sentence IDs at both ends.
+The watermark ID determines the expected bits independently of the projection.
+Verification needs the received text and embedding model only.
+
+```bash
+masc encode source.txt --id demo --budget 12 -o tagged.txt
+masc verify tagged.txt --id demo
+masc verify tagged.txt --id demo --threshold 0.8
+```
+
+The JSON output contains `score`, sentence `count` and `matched`. Without a threshold,
+`matched` is null. Otherwise it is true exactly when the score exceeds the threshold.
+Read the JSON for the decision. A successful command exits with status 0 for either decision.
+The example threshold is illustrative. Calibrate on held-out negatives at the same
+window length, including marked texts with other IDs if false attribution matters.
+A single sentence scores either +1 or −1 and cannot reliably identify a sender.
+
+```python
+from masc import MASC, id_bits, split_sentences
+
+model = MASC(secret_key=42)  # public example only
+ids = ["doc-s000", "doc-s001"]
+text = "The team published its findings on Monday. The city opened a new library in June."
+bits = id_bits("demo", len(split_sentences(text)), ids)
+marked = model.encode(text, bits, budget=12)
+result = model.verify(marked.text, "demo", sentence_ids=ids, threshold=0.8)
+print(result.score, result.matched)
+```
+
+By default sentence IDs are decimal positions starting at 0 within the input.
+Pass `--sentence-ids ids.txt` to both commands for stable identifiers, one per line.
+For an excerpt, supply the corresponding original IDs in order. Insertions, deletions
+or changed sentence boundaries can break alignment. Use distinct IDs across documents
+to avoid repeating the same pattern. ID mode uses raw wire bits and excludes `--polar`.
+
+For each sentence ID, take the low bit of the first HMAC-SHA256 byte, using the
+watermark ID as key and `semantic-embed-zerobit-v1`, a NUL byte and the sentence ID
+as the message. Strings use UTF-8. Let $a_i$ be the received integer boundary margin
+and $s_i$ be +1 for an expected bit match and −1 otherwise. The normalized score is
+
+$$
+S = \frac{\sum_{i=1}^n s_i a_i}{\sqrt{n\sum_{i=1}^n a_i^2}}.
+$$
+
+The score lies in [−1, 1]. All-zero margins score zero. To test multiple claims
+without repeating inference, cache the ordered `model.read(sentence)` results
+and call `masc.verify_readings(readings, bits)` for each expected wire string.
+For a known Polar payload use `masc.polar.encode(payload)` as the expected wire string.
 
 ## Method
 

@@ -12,6 +12,7 @@ from . import polar
 from .api import ChatAPI
 from .document import MASC
 from .sentences import split_sentences
+from .verification import id_bits
 
 
 def _parser():
@@ -20,12 +21,19 @@ def _parser():
     split = commands.add_parser("split", help="preview sentences as a JSON array")
     encode = commands.add_parser("encode", help="write a watermarked document")
     decode = commands.add_parser("decode", help="print recovered bits")
-    for command in (split, encode, decode):
+    verify = commands.add_parser("verify", help="score a claimed watermark ID")
+    for command in (split, encode, decode, verify):
         command.add_argument("input", type=Path, help="UTF-8 document")
-    for command in (encode, decode):
+    for command in (encode, decode, verify):
         command.add_argument("--k", type=int, default=8, help="zero-based bit index (default 8)")
         command.add_argument("--device", help="torch device, e.g. cpu or cuda:0")
-    encode.add_argument("--bits", required=True, help="one bit per sentence or a Polar payload")
+    target = encode.add_mutually_exclusive_group(required=True)
+    target.add_argument("--bits", help="one bit per sentence or a Polar payload")
+    target.add_argument("--id", help="derive wire bits from this watermark ID")
+    verify.add_argument("--id", required=True, help="claimed watermark ID")
+    verify.add_argument("--threshold", type=float, help="accept scores strictly above this value")
+    for command in (encode, verify):
+        command.add_argument("--sentence-ids", type=Path, help="one stable ID per line, in order")
     encode.add_argument("--polar", action="store_true", help="use a 128-sentence Polar block")
     encode.add_argument("--budget", type=int, default=512, help="raw rewrites per sentence (1–512)")
     encode.add_argument("--workers", type=int, default=16, help="maximum parallel chat calls")
@@ -54,6 +62,19 @@ def _run(args):
             model.decode(text, payload_size=args.payload_size, expected_count=args.expected_count)
         )
         return 0
+
+    ids = args.sentence_ids.read_text(encoding="utf-8").splitlines() if args.sentence_ids else None
+    if args.command == "verify":
+        result = model.verify(text, args.id, sentence_ids=ids, threshold=args.threshold)
+        print(json.dumps(asdict(result)))
+        return 0
+
+    if args.id is not None:
+        if args.polar:
+            raise ValueError("--polar requires --bits")
+        args.bits = id_bits(args.id, len(split_sentences(text)), ids)
+    elif ids is not None:
+        raise ValueError("--sentence-ids requires --id")
 
     if args.output and args.output.exists():
         raise ValueError("output file already exists")
